@@ -8,7 +8,7 @@ export async function project(outdir,parts,review=false){
   mkdirSync(outdir+'/assets/music',{recursive:true})
   mkdirSync(outdir+'/assets/plants',{recursive:true})
   mkdirSync(outdir+'/assets/materials',{recursive:true})
-  for(const path of ['index.html','assets/music/Azahar.mp3','assets/sounds/Fuente.mp3','assets/sounds/Giralda.mp3','assets/sounds/Bovedas.mp3','assets/plants/bark.jpg','assets/plants/LICENSE-trees.txt','assets/plants/credits.md','assets/materials/scans.bin','lib/LICENSE','assets/materials/LICENSE-CC0.txt']){
+  for(const path of ['index.html','assets/patio-de-los-naranjos.jpg','assets/music/Azahar.mp3','assets/sounds/Fuente.mp3','assets/sounds/Giralda.mp3','assets/sounds/Bovedas.mp3','assets/plants/bark.jpg','assets/plants/LICENSE-trees.txt','assets/plants/credits.md','assets/materials/scans.bin','lib/LICENSE','assets/materials/LICENSE-CC0.txt']){
     copyFileSync(path,outdir+'/'+(path==='lib/LICENSE'?'three-LICENSE.txt':path))
   }
   rooms(outdir)
