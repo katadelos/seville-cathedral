@@ -71,8 +71,9 @@ export function birdRig(scene,flocks){
     batches.set(kind,{mesh,stroke,capacity})
   }
 
-  const view=new T.Frustum(),projection=new T.Matrix4(),pose=new T.Object3D()
-  const position=pose.position,body=new T.Sphere(position,1)
+  const view=new T.Frustum(),projection=new T.Matrix4(),pose=new T.Matrix4()
+  const position=new T.Vector3(),body=new T.Sphere(position,1)
+  const turn=new T.Euler(0,0,0,'YXZ'),scale=new T.Vector3()
   const viewer=new T.Vector3()
   let time=0,metresPerPixel
   function begin(seconds,camera,pixels){
@@ -91,22 +92,22 @@ export function birdRig(scene,flocks){
     const span=kind.span*(1+.047*cos(phase))
     const pixel=metresPerPixel*position.distanceTo(viewer)
     const size=T.MathUtils.clamp(pixel*6,span,span*1.55)
-    pose.scale.setScalar(size)
-    pose.rotation.set(pitch,yaw,roll,'YXZ')
-    pose.updateMatrix()
+    pose.makeRotationFromEuler(turn.set(pitch,yaw,roll)).scale(scale.setScalar(size)).setPosition(position)
     const beat=tau*kind.beat*time*(1+.044*sin(phase))+phase
     stroke.setXYZ(mesh.count,.12+.82*strength*sin(beat),-.1-.48*strength*cos(beat),fold)
-    mesh.setMatrixAt(mesh.count++,pose.matrix)
+    mesh.setMatrixAt(mesh.count++,pose)
+  }
+  function update(attribute,count){
+    attribute.clearUpdateRanges()
+    attribute.addUpdateRange(0,count*attribute.itemSize)
+    attribute.needsUpdate=true
   }
   function finish(){
     for(const {mesh,stroke} of batches.values()){
       mesh.visible=mesh.count>0
       if(!mesh.visible)continue
-      for(const attribute of [mesh.instanceMatrix,stroke]){
-        attribute.clearUpdateRanges()
-        attribute.addUpdateRange(0,mesh.count*attribute.itemSize)
-        attribute.needsUpdate=true
-      }
+      update(mesh.instanceMatrix,mesh.count)
+      update(stroke,mesh.count)
     }
   }
   return {position,view,begin,draw,finish}

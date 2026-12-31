@@ -1,9 +1,6 @@
 import {surfaceCodes} from '../../core/archivePaint.js'
-import {archivePages} from './archive.js'
-import {visibility} from './visibility.js'
 import * as T from 'three'
 import {profile} from '../../engine/profile.js'
-import {uploadPage} from '../../core/staticInstances.js'
 import {extent} from '../../data/heights.js'
 import {setts} from '../../landscape/sett.js'
 
@@ -24,6 +21,18 @@ function surfaceVertices(data,p,normal,color,uv){
     data[k]=p[i];data[k+1]=p[i+1];data[k+2]=p[i+2]
     data[k+3]=n[a];data[k+4]=n[a+1];data[k+5]=n[a+2]
     data[k+6]=c[b];data[k+7]=c[b+1];data[k+8]=c[b+2]
+    data[k+9]=uv?uv[t]:0;data[k+10]=uv?uv[t+1]:0;data[k+11]=0
+  }
+}
+// The precinct worker transfers compact normal and colour columns. Expand
+// them directly into the upload span without dispatching nine attribute
+// lookups per vertex on a camera cut.
+function precinctVertices(data,p,n,c,uv){
+  const normal=1/127,tint=1/255
+  for(let i=0,k=0,t=0;i<p.length;i+=3,k+=vertexWords,t+=2){
+    data[k]=p[i];data[k+1]=p[i+1];data[k+2]=p[i+2]
+    data[k+3]=n[i]*normal;data[k+4]=n[i+1]*normal;data[k+5]=n[i+2]*normal
+    data[k+6]=c?c[i]*tint:1;data[k+7]=c?c[i+1]*tint:1;data[k+8]=c?c[i+2]*tint:1
     data[k+9]=uv?uv[t]:0;data[k+10]=uv?uv[t+1]:0;data[k+11]=0
   }
 }
@@ -87,9 +96,9 @@ export const positions={arrayStride:12,attributes:[layout[0].attributes[0]]}
 export const shadowLayout=[positions,{arrayStride:48,stepMode:'instance',
   attributes:Array.from({length:4},(_,i)=>({format:'float32x3',offset:i*12,shaderLocation:6+i}))}]
 
-// Key by resource identity (attribute, mesh, archive span or model key).
+// Key by resource identity (attribute, mesh or model key).
 // Keep an intrusive recency list: touching thousands of visible attributes
-// must not allocate iterators or rehash an entire Map on every orbit frame.
+// must not allocate iterators or rehash an entire Map on each frame.
 function residentBuffers(){
   const cache=new Map(),limit=profile.webgpuCacheMB*1024*1024
   let first,last,bytes=0,frame=0
@@ -153,13 +162,11 @@ function residentBuffers(){
   }
 }
 
-export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLayout,paintGroup,maps){
+export function packets(device,labelSheet,modelLayout,paintGroup,maps){
   const resident=residentBuffers()
-  const archive=archivePages(device,archiveLayout,resident)
-  const orbit=await visibility(device)
   let raw=new Float32Array(12*(profile.compact?2048:65536)),rawBuffer,rawCount
   // A caster needs its original affine columns, never colour or finish data.
-  // Batch the archive spans into a single upload per changed projection.
+  // Batch the visible spans into a single upload per changed projection.
   function appendShadow(mesh,count,start,length){
     const matrix=mesh.matrixWorld
     const fixed=mesh.userData.level||mesh.material.defines?.LEVEL
@@ -182,105 +189,6 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
     enqueue(opaque,mesh,g,start,length,count,rawCount,null,0,true).model=model.group
     rawCount+=count
   }
-  // The compiler stores four packed columns per rigid instance. Keep the
-  // page in its district coordinate frame. A turn uploads only slot IDs.
-  const pages=new WeakMap(),bindings=new WeakMap()
-  function retirePage({target}){
-    target.removeEventListener('dispose',retirePage)
-    const gpu=pages.get(target)
-    gpu.buffer.destroy()
-    for(const {model} of gpu.groups.values())model.destroy()
-    gpu.groups.clear()
-    pages.delete(target)
-  }
-  function pageGroup(mesh){
-    const page=mesh.recordPage,{texture}=page
-    let gpu=pages.get(texture)
-    if(!gpu){
-      const buffer=device.createBuffer({size:texture.image.data.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST})
-      gpu={buffer,groups:new Map()}
-      pages.set(texture,gpu)
-      texture.addEventListener('dispose',retirePage)
-    }
-    const updates=texture.layerUpdates
-    if(updates.size){
-      const source=texture.image.data
-      // Several arriving streets often fill adjacent 64 KiB layers.
-      // Issue one write per contiguous run without recopying clean layers.
-      for(let i=0;i<page.dirty.length;){
-        if(!updates.has(i)){i++;continue}
-        const first=i++
-        while(updates.has(i))i++
-        page.prepare?.(first,i)
-        device.queue.writeBuffer(gpu.buffer,first*65536,source,first*16384,(i-first)*16384)
-      }
-      texture.clearLayerUpdates()
-    }
-    const binding=bindings.get(mesh)
-    if(binding)return binding
-    const key=mesh.matrixWorld.elements.join(',')
-    let entry=gpu.groups.get(key)
-    if(!entry){
-      const model=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
-      device.queue.writeBuffer(model,0,new Float32Array(mesh.matrixWorld.elements))
-      const group=device.createBindGroup({layout:pageLayout,entries:[
-        {binding:0,resource:{buffer:gpu.buffer}},{binding:1,resource:{buffer:model}}]})
-      gpu.groups.set(key,entry={model,group,users:0})
-    }
-    // Streams in other districts can keep this page alive for hours.
-    // Retire an unused transform as soon as its last draw disappears.
-    entry.users++
-    mesh.geometry.addEventListener('dispose',function release({target}){
-      target.removeEventListener('dispose',release)
-      bindings.delete(mesh)
-      if(!--entry.users&&gpu.groups.delete(key))entry.model.destroy()
-    })
-    bindings.set(mesh,entry.group)
-    return entry.group
-  }
-  let forest
-  const standGroups=new WeakMap()
-  function standGroup(mesh,kind,flags){
-    const p=mesh.stands
-    if(!forest||forest.size<p.data.byteLength){
-      forest?.destroy()
-      forest=device.createBuffer({label:'Plant records',size:p.data.byteLength,
-        usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST})
-      p.first=0;p.last=p.end
-    }
-    if(p.last>p.first){
-      device.queue.writeBuffer(forest,p.first*64,p.data,p.first*16,(p.last-p.first)*16)
-      p.first=Infinity;p.last=0
-    }
-    let item=standGroups.get(mesh)
-    if(!item){
-      const model=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
-      item={model,data:new Float32Array(16)}
-      standGroups.set(mesh,item)
-      mesh.addEventListener('dispose',function release(){
-        mesh.removeEventListener('dispose',release)
-        standGroups.delete(mesh)
-        model.destroy()
-      })
-    }
-    if(item.buffer!==forest){
-      item.buffer=forest
-      item.group=device.createBindGroup({layout:pageLayout,entries:[
-        {binding:0,resource:{buffer:forest}},{binding:1,resource:{buffer:item.model}}]})
-    }
-    const {data}=item,{color,opacity,transparent}=mesh.material,alpha=transparent?opacity:1
-    if(!item.ready||data[4]!==kind||data[5]!==flags||data[6]!==Math.fround(alpha)||
-       data[0]!==Math.fround(color.r)||data[1]!==Math.fround(color.g)||data[2]!==Math.fround(color.b)){
-      color.toArray(data)
-      data[4]=kind;data[5]=flags;data[6]=alpha
-      device.queue.writeBuffer(item.model,0,data)
-      item.ready=true
-    }
-    return item.group
-  }
-  // Owners release their own attributes before district backing stores
-  // are detached. Borrowed indices and positions are removed by Three's
-  // stream/terrain cleanup before dispatching the dispose event.
   function retireShape({target}){
     resident.drop(surfaceKey(target))
     resident.drop(target.attributes.position?.array)
@@ -291,7 +199,7 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
     resident.drop(target)
     target.removeEventListener('dispose',retireMesh)
   }
-  let frame=0,now=0
+  let frame=0
   function store(old,array,usage){
     const size=Math.ceil(array.byteLength/4)*4
     if(!old||old.size<size){
@@ -361,7 +269,7 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
   }
   // writeBuffer copies synchronously. Share the interleaving space across
   // uploads instead of keeping a frame's worth of temporary vertex arrays.
-  let staging=uploadPage??new Float32Array(0)
+  let staging=new Float32Array(0)
   function stage(count,stride){
     if(count*stride>staging.length)staging=new Float32Array(Math.ceil(count/16384)*16384*stride)
     return staging.subarray(0,count*stride)
@@ -418,6 +326,10 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
       }else if(!sectionOffset&&!binding&&!tileOrigin&&!twigOffset&&!wing&&!skinIndex&&
         packedFloats(p,3)&&(n?.palette||packedFloats(n,3))&&(c?.palette||packedFloats(c,3))&&(!uv||packedFloats(uv,2))){
         surfaceVertices(data,p.array,n,c,uv?.array)
+      }else if(!sectionOffset&&!binding&&!tileOrigin&&!twigOffset&&!wing&&!skinIndex&&
+        packedFloats(p,3)&&n?.array instanceof Int8Array&&n.normalized&&n.itemSize===3&&
+        (!c||c.array instanceof Uint8Array&&c.normalized&&c.itemSize===3)&&(!uv||packedFloats(uv,2))){
+        precinctVertices(data,p.array,n.array,c?.array,uv?.array)
       }else for(let j=0,k=0;j<p.count;j++,k+=vertexWords){
         data[k]=p.getX(j)
         data[k+1]=tileOrigin?0:p.getY(j)
@@ -535,26 +447,25 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
   const pool=[]
   let used=0
   function packet(list){
-    const draw=pool[used]??={page:null,model:null,archive:null,vehicle:null,resident:null}
+    const draw=pool[used]??={model:null,vehicle:null,resident:null}
     used++
     list.push(draw)
     return draw
   }
-  function enqueue(list,mesh,g,start,length,count,base,map,cutoff,solid=false,emerging=false){
+  function enqueue(list,mesh,g,start,length,count,base,map,cutoff,solid=false){
     const draw=packet(list)
     draw.vertices=solid?depthShape(g):shape(g)
     draw.index=g.index&&elements(g.index)
     draw.start=start;draw.length=length;draw.count=count;draw.base=base
     draw.side=mesh.material.side;draw.distance=list===opaque?0:depthOf(mesh)
-    draw.map=map;draw.cutoff=cutoff;draw.solid=solid;draw.emerging=emerging
-    draw.stand=draw.water=draw.packedGround=false
-    draw.orbitBase=undefined
+    draw.map=map;draw.cutoff=cutoff;draw.solid=solid
+    draw.water=draw.packedGround=false
     return draw
   }
   function release(){
     while(used){
       const draw=pool[--used]
-      draw.page=draw.model=draw.archive=draw.vehicle=draw.resident=null
+      draw.model=draw.vehicle=draw.resident=null
       draw.map=draw.vertices=draw.index=null
     }
     opaque.length=transparent.length=moving.length=ground.length=0
@@ -587,7 +498,7 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
     }
   }
   let people,rig,shadow,view
-  // The archive and stream selector already use affine columns. Avoid
+  // Workshop instances already use affine columns. Avoid
   // round-tripping these through Matrix4 for every selected fitting.
   // Six flag bits precede the optional signed fixture code. Reserve
   // zero for unlit glass, including a dark pane in an occupied batch.
@@ -618,15 +529,6 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
       a[k+15]=radii?radii[j*2]:paneGrid?paneGrid[j*2]*256+paneGrid[j*2+1]*2:finishes?.[j]&63
       a[k+16]=kind;a[k+17]=flags+fixtureBits(fixture?.[j],a,k,kind);a[k+18]=alpha;a[k+19]=radii?-radii[j*2+1]:0
     }
-  }
-  let ids=new Uint32Array(32768),idBuffer,idCount
-  function appendIds(array,count){
-    if(idCount+count>ids.length){
-      const next=new Uint32Array(Math.max(ids.length*2,idCount+count))
-      next.set(ids);ids=next
-    }
-    ids.set(array.subarray(0,count),idCount)
-    idCount+=count
   }
   function depthOf(mesh){
     const e=mesh.matrixWorld.elements,m=view.matrixWorldInverse.elements
@@ -697,28 +599,6 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
       while(root&&!root.userData.assets)root=root.parent
       if(root)shadow.add(root,mesh.casterBounds)
     }
-    let coverage=1
-    if(!shadow&&mesh.arrival!==undefined){
-      coverage=Math.min(1,(now-mesh.arrival)/220)
-      if(coverage===1)delete mesh.arrival
-    }
-    if(!shadow&&mesh.reliefBounds){
-      const range=mesh.userData.maxRange
-      const remaining=range-mesh.reliefBounds.distanceToPoint(view.position)*mesh.reliefScale
-      if(remaining<=0)return
-      coverage=Math.min(coverage,remaining/Math.min(12,range*.06))
-    }
-    const {recordId,plantRange}=g.attributes
-    const emerging=coverage<1||!!plantRange
-    if(recordId){
-      const group=pageGroup(mesh)
-      const draw=enqueue(opaque,mesh,g,start,!shadow&&length===36?18:length,count,idCount)
-      draw.page=group
-      if(!shadow&&mesh.orbit?.sources.length)return orbit.add(draw,mesh.orbit)
-      appendIds(recordId.array,count)
-      recordId.clearUpdateRanges()
-      return
-    }
     const {tileOrigin,sectionOffset,cycle,radii,paneGrid,fixture,stroke}=g.attributes
     const d=m.defines??{},t=m.color
     let kind=(m.surface??=surfaceCodes(d)).webgpu
@@ -749,25 +629,7 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
     const matrixWorld=mesh.matrixWorld
     const paired=!shadow&&d.BOX&&d.LEVEL&&!d.PROFILE&&mesh.userData.rigidBox&&!mesh.userData.dray&&length===36
     const flags=level+(sectionOffset?2:0)+(radii?4:0)+(g.attributes.color?.itemSize===4?8:0)+(paired?16:0)
-    if(mesh.stands){
-      const list=m.transparent?transparent:opaque
-      const draw=enqueue(list,mesh,g,start,length,count,idCount,map,cutoff)
-      draw.stand=true
-      draw.page=standGroup(mesh,kind,flags)
-      appendIds(mesh.slots,count)
-      return
-    }
-    // Immutable districts keep their compiler layout across both light
-    // projections, arbitrary view rotations and changes of LOD prefix.
     const poses=mesh.instanceMatrix
-    if(!water&&mesh.archivePoses&&t&&!radii&&!cycle&&!tileOrigin&&!mesh.bindInstances&&
-       count<=65536&&poses.version===0&&!colour?.version&&(shadow||!mesh.finishes)){
-      const slot=archive.bind(mesh,kind,flags,coverage)
-      const list=!shadow&&m.transparent?transparent:opaque
-      const draw=enqueue(list,mesh,g,start,paired?18:length,count,slot.index*65536,map,cutoff,solid,emerging)
-      draw.archive=slot.group
-      return
-    }
     if(shadow&&!cutoff&&poses?.itemSize===12&&!sectionOffset&&!radii){
       appendShadow(mesh,count,start,length)
       return
@@ -781,7 +643,7 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
     let first=0,end=count,vertexBuffer=previous?.buffer
     if(previous&&stream===previous.stream&&flags===previous.flags&&
        matrixWorld.equals(previous.world)&&previous.material===m&&kind===previous.kind&&
-       previous.coverage===coverage&&previous.opacity===m.opacity&&previous.colour===colour&&previous.tint.equals(t)&&
+       previous.opacity===m.opacity&&previous.colour===colour&&previous.tint.equals(t)&&
        previous.radii===radii&&previous.fixture===fixture&&vertexBuffer.size>=count*instanceWords*4){
       dirty.first=Math.min(count,previous.count)
       dirty.end=count>dirty.first?count:0
@@ -814,7 +676,7 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
       const worldPoses=poses?.itemSize===16&&!tileOrigin&&matrixWorld.equals(identity)?poses.array:null
       if(mesh.instanceMatrix?.itemSize===12&&colour&&t?.r===1&&t.g===1&&t.b===1){
         affine(a,offset,poses.array,colour.array,first,end,matrixWorld.elements,
-          colour.normalized?1/255:1,kind,flags,m.transparent?m.opacity:coverage,mesh.finishes,radii?.array,paneGrid?.array,fixture?.array)
+          colour.normalized?1/255:1,kind,flags,m.transparent?m.opacity:1,mesh.finishes,radii?.array,paneGrid?.array,fixture?.array)
       }else for(let j=first,k=offset;j<end;j++,k+=instanceWords){
         if(worldPoses){
           const q=16*j
@@ -847,13 +709,7 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
           mesh.finishes?.[j]&63
         a[k+16]=kind
         a[k+17]=tileOrigin?32:flags+fixtureBits(fixture?.array[j],a,k,kind)
-        a[k+18]=m.transparent?m.opacity:coverage
-        // Ground flora uses the finish and coverage slots for the two
-        // view limits. These update with the instance transforms.
-        if(plantRange){
-          a[k+15]=-plantRange.getX(j)
-          a[k+18]=-plantRange.getY(j)
-        }
+        a[k+18]=m.transparent?m.opacity:1
         if(mesh.poseAtlas&&cycle){
           if(track)remember(mesh,j,k,true)
           a[k+19]=++people
@@ -898,7 +754,7 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
       item.world.copy(matrixWorld)
       item.tint.copy(t)
       item.stream=stream;item.version=stream.version;item.count=count;item.flags=flags
-      item.coverage=coverage;item.material=m;item.kind=kind
+      item.material=m;item.kind=kind
       item.colour=colour;item.paintVersion=colour?.version;item.opacity=m.opacity
       item.radii=radii;item.radiiVersion=radii?.version
       item.fixture=fixture;item.fixtureVersion=fixture?.version
@@ -913,13 +769,13 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
       const {levels,spans,size}=g.reliefCut
       for(let i=0;i<size;i+=3){
         const level=levels[spans[i]],first=spans[i+1]
-        const draw=enqueue(target,mesh,level,first,spans[i+2]-first,count,base,map,0,false,emerging)
+        const draw=enqueue(target,mesh,level,first,spans[i+2]-first,count,base,map,0)
         draw.resident=vertexBuffer
         draw.distance=0
       }
       return
     }
-    const draw=enqueue(target,mesh,g,start,paired?18:length,count,base,map,cutoff,solid,emerging)
+    const draw=enqueue(target,mesh,g,start,paired?18:length,count,base,map,cutoff,solid)
     draw.water=!shadow&&!!water
     draw.packedGround=!!g.attributes.groundXZ
     draw.resident=vertexBuffer
@@ -964,14 +820,11 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
       return !elements(g.index,true).pending
     },
     release,
-    cull(encoder,pixel){orbit.encode(encoder,frustum,view,pixel)},
     collect(scene,camera,casters,temporal=false,region){
-      orbit.reset()
       frame++
       if(!casters)colourFrame++
       track=temporal
-      now=performance.now()
-      view=camera;shadow=casters;people=partCount=idCount=rawCount=instanceCount=0
+      view=camera;shadow=casters;people=partCount=rawCount=instanceCount=0
       if(region)frustum.copy(region)
       else frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
       packCuts=casters&&profile.compact&&resident.crowded
@@ -980,10 +833,8 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
         flushCuts()
         packCuts=false
       }
-      archive.flush()
       if(!casters)resident.advance()
       if(rawCount)rawBuffer=store(rawBuffer,raw.subarray(0,rawCount*12),GPUBufferUsage.VERTEX)
-      if(idCount)idBuffer=store(idBuffer,ids.subarray(0,idCount),GPUBufferUsage.VERTEX)
       if(instanceCount)instanceBuffer=store(instanceBuffer,instances.subarray(0,instanceCount*instanceWords),GPUBufferUsage.VERTEX)
       if(people)device.queue.writeBuffer(this.motionBuffer,0,motions,0,people*motionWords)
       if(people&&track)device.queue.writeBuffer(this.priorBuffer,0,prior,0,people*poseWords)
@@ -1015,7 +866,7 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
         submitRange(pass,draw,light&&lightVolume)
       }
     },
-    submit(pass,pipelines,group,recordPipeline,archivePipelines,leaves,stands,arrival,river,reflection,waterGroup,sky){
+    submit(pass,pipelines,group,leaves,affineShadow,river,reflection,waterGroup,sky){
       pass.setBindGroup(0,group)
       let current,bound,vertices,index,detail,paint=group
       for(const list of [opaque,transparent]){
@@ -1029,11 +880,11 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
           const next=draw.water?waterGroup:draw.map?paintGroup(draw.map,draw.cutoff,shadow):group
           if(next!==paint){pass.setBindGroup(0,next);paint=next}
           const side=list===transparent?3:draw.side
-          const pipe=draw.cutoff?leaves[draw.stand?2:draw.archive?1:0]:
-            shadow?draw.model?recordPipeline:(draw.archive?archivePipelines:pipelines)[Number(draw.solid)]:
-            draw.packedGround?pipelines.ground:draw.water?river:draw.emerging?arrival[draw.archive?1:0]:draw.stand?stands[side]:draw.archive?archivePipelines[side]:draw.page?recordPipeline:pipelines[side]
+          const pipe=draw.cutoff?leaves:shadow?
+            draw.model?affineShadow:pipelines[Number(draw.solid)]:
+            draw.water?river:pipelines[side]
           if(pipe!==current){pass.setPipeline(pipe);current=pipe}
-          const binding=draw.water?reflection:draw.archive??draw.page??draw.model
+          const binding=draw.water?reflection:draw.model
           if(binding&&binding!==detail){pass.setBindGroup(1,binding);detail=binding}
           // Adjacent cuts often use different ranges of one resident shape.
           // The index entry carries both the buffer and its element format.
@@ -1045,13 +896,8 @@ export async function packets(device,labelSheet,pageLayout,modelLayout,archiveLa
             index=draw.index
             pass.setIndexBuffer(index.buffer,index.format,index.offset??0)
           }
-          if(draw.orbitBase!==undefined){
-            orbit.draw(pass,draw)
-            bound=null
-            continue
-          }
-          const buffer=draw.model?rawBuffer:draw.page?idBuffer:draw.resident??instanceBuffer
-          if(!draw.archive&&bound!==buffer){pass.setVertexBuffer(1,buffer);bound=buffer}
+          const buffer=draw.model?rawBuffer:draw.resident??instanceBuffer
+          if(bound!==buffer){pass.setVertexBuffer(1,buffer);bound=buffer}
           // Temporal samples can fall just outside the unjittered planes.
           submitRange(pass,draw,!track&&draw.vehicle?.isInstancedMesh&&frustum)
         }

@@ -75,17 +75,20 @@ function pedestrian(track,kind,level,pace,phase,stay,offset){
   const a={},b={}
   let elapsed=phase*2*leg
   function pose(d,p){
-    at(Math.max(0,d-.47),a)
-    at(Math.min(length,d+.47),b)
-    const angle=Math.atan2(b.x-a.x,b.z-a.z)
     at(d,p)
-    p.x+=offset*Math.cos(angle)
-    p.z-=offset*Math.sin(angle)
+    if(track.segments.length>stride){
+      at(Math.max(0,d-.47),a)
+      at(Math.min(length,d+.47),b)
+      p.heading=Math.atan2(b.x-a.x,b.z-a.z)
+    }
+    if(offset){
+      p.x+=offset*Math.cos(p.heading)
+      p.z-=offset*Math.sin(p.heading)
+    }
     p.y=surface(level,p.x,p.z)
-    p.heading=angle
     return p
   }
-  const actor={kind,update(dt){
+  const actor={kind,mobile:true,update(dt){
     elapsed=(elapsed+dt)%(2*leg)
     const back=elapsed>=leg,t=elapsed%leg
     // Half a stride to set off or slow down. Integrating that speed

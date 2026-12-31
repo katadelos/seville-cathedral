@@ -1,6 +1,6 @@
 import {belfry} from './campanas.js'
 import {ascent,towerX,towerZ,landing} from './ascent.js'
-import {placed} from '../core/placement.js'
+import {placed,retain} from '../core/placement.js'
 import {material,reliefColour} from '../architecture/materials.js'
 import {drapedStatue} from '../architecture/ornament/figureRelief.js'
 import {inscription} from '../architecture/ornament/sculpture.js'
@@ -20,6 +20,9 @@ const iron=material('iron','#43382f'),blue=material('tile','#355e72')
 // The two outer panels rise from paired blind arches. The pointed
 // strands double back under each cusp before passing over the next one.
 function sebka(f,x,y,height){
+  // Together the tiny interlaced bricks read as a single façade even
+  // from the far side of the patio.
+  f=retain(f,'Giralda sebka',380)
   const width=3.29,w=width/3,head=2.58
   f.box(x,y+height/2,.017,width,height,.068,material('brick','#77503a'))
   // Deep backing beds, recessed behind two courses of interlace.

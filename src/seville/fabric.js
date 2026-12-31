@@ -427,6 +427,16 @@ function ends(s){
   }
 }
 
+export function shell(s){
+  stonework(s,()=>stones(s,()=>cathedral(s)))
+}
+
+export function stairways(s){
+  let walk
+  stonework(s,()=>stones(s,()=>{walk=caracoles(s)}))
+  return walk
+}
+
 export function fabric(s){
   let walk
   stonework(s,()=>stones(s,()=>{cathedral(s);walk=caracoles(s)}))

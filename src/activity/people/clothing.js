@@ -88,16 +88,20 @@ export function clothing(parts){
     pos.set(position.array,3*base)
     norm.set(normal.array,3*base)
     for(let j=0;j<color.array.length;j++)tint[3*base+j]=color.array[j]*(128/255)
+    const cloth=woven.has(dye)
     for(let i=0;i<position.count;i++){
       const x=position.getX(i),y=position.getY(i),z=position.getZ(i)
       let [a,b=a,w=0]=weights(joint,x,y,z,dye)
       if(w===1&&a!==rig.skirt){a=b;w=0}
       const j=base+i
-      joints.set([a,b,Math.round(w*255),paint],4*j)
+      joints[4*j]=a
+      joints[4*j+1]=b
+      joints[4*j+2]=Math.round(w*255)
+      joints[4*j+3]=paint
       if(expression){
         uv[2*j]=expression[2*i]
         uv[2*j+1]=expression[2*i+1]
-      }else if(woven.has(dye)){
+      }else if(cloth){
         // Two signed bytes encode the unwrapped breadth. Expression
         // travel occupies the same pair of channels on a living face.
         const span=Math.round(32768*breadth(joint,x,y,z))

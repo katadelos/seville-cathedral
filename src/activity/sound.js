@@ -10,22 +10,42 @@ const random=(lo,hi)=>lo+(hi-lo)*Math.random()
 
 // Short, filtered early reflections in the brick ascent. The nave
 // returns a longer diffuse tail from the stone above the walk.
-function reflections(ctx,output,duration,delay,brightness){
-  const n=Math.ceil(duration*ctx.sampleRate)
-  const response=ctx.createBuffer(2,n,ctx.sampleRate)
-  for(let side=0;side<2;side++){
-    const data=response.getChannelData(side)
-    let low=0
-    for(let i=Math.floor((delay+side*.002)*ctx.sampleRate);i<n;i++){
-      low+=brightness*(Math.random()*2-1-low)
-      data[i]=low*Math.exp(-6.9*i/n)
+function reflections(ctx,output,space){
+  // Keep the first interaction free to resume audio. Prepare the room
+  // containing the listener first, in short slices between frames.
+  const rooms={},queue=Object.entries({nave:[5.45,.064,.19],chapel:[1.86,.028,.24],tower:[.88,.014,.27]})
+  const first=queue.findIndex(([name])=>name===space)
+  if(first>0)queue.unshift(queue.splice(first,1)[0])
+  function prepare(){
+    const [name,[duration,delay,brightness]]=queue.shift()
+    const n=Math.ceil(duration*ctx.sampleRate),decay=Math.exp(-6.9/n)
+    const response=ctx.createBuffer(2,n,ctx.sampleRate)
+    let channel=0,i=Math.floor(delay*ctx.sampleRate),low=0,gain=Math.exp(-6.9*i/n)
+    function fill(){
+      const data=response.getChannelData(channel),end=Math.min(i+49152,n)
+      for(;i<end;i++){
+        low+=brightness*(Math.random()*2-1-low)
+        data[i]=low*gain
+        gain*=decay
+      }
+      if(i===n&&channel===0){
+        channel=1
+        i=Math.floor((delay+.002)*ctx.sampleRate)
+        low=0
+        gain=Math.exp(-6.9*i/n)
+      }
+      if(i<n){requestAnimationFrame(fill);return}
+      const echo=ctx.createConvolver(),send=ctx.createGain()
+      echo.buffer=response
+      send.gain.value=duration>2?.62:.43
+      send.connect(echo).connect(output)
+      rooms[name]=send
+      if(queue.length)requestAnimationFrame(prepare)
     }
+    fill()
   }
-  const echo=ctx.createConvolver(),send=ctx.createGain()
-  echo.buffer=response
-  send.gain.value=duration>2?.62:.43
-  send.connect(echo).connect(output)
-  return send
+  requestAnimationFrame(prepare)
+  return rooms
 }
 
 function room({x,y=1.68,z}){
@@ -46,18 +66,22 @@ function room({x,y=1.68,z}){
 
 // Fold the tail over the head with constant power. Start at the end of
 // the overlap so the wrap itself joins two consecutive PCM samples.
-function seamlessLoop(ctx,take){
+function seamlessLoop(take){
   const blend=Math.round(take.sampleRate*1.74),length=take.length-blend
-  const loop=ctx.createBuffer(take.numberOfChannels,length,take.sampleRate)
+  const a=Math.PI/(blend*2),cos=Math.cos(a),sin=Math.sin(a)
   for(let c=0;c<take.numberOfChannels;c++){
-    const input=take.getChannelData(c),out=loop.getChannelData(c)
-    out.set(input.subarray(blend,length))
+    const input=take.getChannelData(c)
+    let u=1,v=0
     for(let i=0;i<blend;i++){
-      const a=i*Math.PI/(blend*2)
-      out[length-blend+i]=input[length+i]*Math.cos(a)+input[i]*Math.sin(a)
+      input[length+i]=input[length+i]*u+input[i]*v
+      const next=u*cos-v*sin
+      v=v*cos+u*sin
+      u=next
     }
   }
-  return loop
+  // Keep the original PCM allocation. All taps wrap to the first
+  // sample after the overlap, rather than copying the entire recording.
+  return blend/take.sampleRate
 }
 
 async function recording(ctx,name){
@@ -67,17 +91,18 @@ async function recording(ctx,name){
 }
 
 async function fountainSources(ctx,master){
-  const loop=seamlessLoop(ctx,await recording(ctx,'Fuente'))
+  const loop=await recording(ctx,'Fuente'),start=seamlessLoop(loop)
   return springs.map((pool,i)=>{
     const tap=ctx.createBufferSource(),pan=ctx.createStereoPanner()
     const gain=ctx.createGain(),tone=ctx.createBiquadFilter()
     gain.gain.value=0
     tone.type='lowpass'
     tap.buffer=loop
+    tap.loopStart=start
     tap.loop=true
     tap.playbackRate.value=pool.large?.987:1.09+.026*i
     tap.connect(tone).connect(pan).connect(gain).connect(master)
-    tap.start(0,loop.duration*((i*.382)%1))
+    tap.start(0,start+(loop.duration-start)*((i*.382)%1))
     return {...pool,gain:gain.gain,tone:tone.frequency,pan:pan.pan}
   })
 }
@@ -115,10 +140,11 @@ function cathedral(ctx,master,bells,ambience){
   filter.connect(pan).connect(level).connect(master)
   recording(ctx,'Bovedas').then(take=>{
     const air=ctx.createBufferSource()
-    air.buffer=seamlessLoop(ctx,take)
+    air.loopStart=seamlessLoop(take)
+    air.buffer=take
     air.loop=true
     air.connect(hush)
-    air.start(0,random(0,air.buffer.duration))
+    air.start(0,random(air.loopStart,air.buffer.duration))
   }).catch(console.error)
   let peal,next=0,start=0,end=0,previous,source,fade
   recording(ctx,'Giralda').then(take=>{peal=take}).catch(console.error)
@@ -131,13 +157,14 @@ function cathedral(ctx,master,bells,ambience){
     }
     next=now
   }
-  function update(camera,space){
-    const now=ctx.currentTime
+  function update(camera,space,now,changed){
     const indoor=space==='nave'||space==='chapel',tower=space==='tower'
-    const bed=ambience.valueAsNumber*.01*(indoor?(space==='nave'?.65:.43):tower?.105:0)
-    if(previous!==bed){
-      hush.gain.setTargetAtTime(bed,now,.44)
-      previous=bed
+    if(changed){
+      const bed=ambience.valueAsNumber*.01*(indoor?(space==='nave'?.65:.43):tower?.105:0)
+      if(previous!==bed){
+        hush.gain.setTargetAtTime(bed,now,.44)
+        previous=bed
+      }
     }
     if(!peal)return -1
     const strike=now>=next
@@ -152,6 +179,7 @@ function cathedral(ctx,master,bells,ambience){
       next=end+random(93,198)
     }
     if(now>=end)return -1
+    if(!changed&&!strike)return now-start
     const {x,y,z}=camera.position,m=camera.matrixWorld.elements
     const dx=towerX-x,dz=towerZ-z,dy=deck+4.1-y
     const distance=Math.hypot(dx,dz,dy)
@@ -167,8 +195,12 @@ function cathedral(ctx,master,bells,ambience){
 }
 
 // Oxford's recorded shoes and boots, distance cadence and stereo voices.
-// No audio context or music transfer until the visitor interacts.
-export function sound(air){
+// Opening the system output on the first footfall stalls that frame.
+// Leave it suspended during desktop preparation. The gesture still owns
+// resume, building the audio graph and all audio downloads.
+export function sound(air,prepare=false){
+  const output=prepare&&new AudioContext()
+  if(output&&output.state==='running')output.suspend()
   const get=id=>document.getElementById(id)
   const music=get('music'),steps=get('steps'),passers=get('passers'),button=get('sound')
   const score=get('score'),player={}
@@ -176,9 +208,11 @@ export function sound(air){
   let soundscape,pealTime=-1
   let ctx,master,bus,guitar,banks,rooms,fountains,sources=[]
   let muted=false,phase=.72,side=1,lastMove=-1,space
+  let refresh=true,lastSpatial=-1,x,y,z,rightX,rightZ
   function volumes(){
     button.setAttribute('aria-pressed',String(muted))
     if(!ctx)return
+    refresh=true
     const now=ctx.currentTime
     master.gain.setTargetAtTime(muted?0:1,now,.02)
     fountains.gain.setTargetAtTime(water.valueAsNumber/100,now,.04)
@@ -198,19 +232,22 @@ export function sound(air){
   }
   function unlock(){
     if(!ctx){
-      ctx=new AudioContext()
+      ctx=output||new AudioContext()
       master=ctx.createGain()
       master.connect(ctx.destination)
       soundscape=cathedral(ctx,master,bells,ambience)
       fountains=ctx.createGain()
       fountains.connect(master)
-      if(springs.length)fountainSources(ctx,fountains).then(result=>{sources=result}).catch(console.error)
+      if(springs.length)fountainSources(ctx,fountains).then(result=>{
+        sources=result
+        refresh=true
+      }).catch(console.error)
       bus=ctx.createGain()
       bus.connect(master)
       guitar=ctx.createGain()
       guitar.gain.value=0
       ctx.createMediaElementSource(score).connect(guitar).connect(master)
-      rooms={chapel:reflections(ctx,bus,1.86,.028,.24),tower:reflections(ctx,bus,.88,.014,.27),nave:reflections(ctx,bus,5.45,.064,.19)}
+      rooms=reflections(ctx,bus,space)
       banks={}
       for(const key of ['boots','shoes','wet','snow'])banks[key]=impacts(ctx,footsteps[key])
       volumes()
@@ -243,6 +280,7 @@ export function sound(air){
   })
   music.oninput=()=>{volumes();play()}
   water.oninput=steps.oninput=volumes
+  bells.oninput=ambience.oninput=()=>{refresh=true}
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden){score.pause();ctx?.suspend()}
     else play()
@@ -286,11 +324,21 @@ export function sound(air){
     const next=room(camera.position)
     if(next!==space){space=next;volumes()}
     if(!ctx)return
-    pealTime=soundscape.update(camera,space)
+    // The audio clock drives the ironwork every frame. Spatial gains
+    // glide to new targets only when the listener moves or turns.
+    const now=ctx.currentTime,m=camera.matrixWorld.elements,p=camera.position
+    const changed=refresh||now-lastSpatial>=.03&&
+      (x!==p.x||y!==p.y||z!==p.z||rightX!==m[0]||rightZ!==m[2])
+    if(changed){
+      x=p.x;y=p.y;z=p.z;rightX=m[0];rightZ=m[2]
+      refresh=false
+      lastSpatial=now
+    }
+    pealTime=soundscape.update(camera,space,now,changed)
     if(muted)return
-    if(sources.length)waterLevel(sources,camera,ctx.currentTime,space)
+    if(changed&&sources.length)waterLevel(sources,camera,now,space)
     if(!steps.valueAsNumber||!distance||!dt)return
-    const now=ctx.currentTime,speed=distance/dt
+    const speed=distance/dt
     if(now-lastMove>.24)phase=.72
     lastMove=now
     const run=smoothstep(speed,2.6,6.5)

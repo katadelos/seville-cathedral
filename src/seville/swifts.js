@@ -45,11 +45,19 @@ function paths(){
     const curve=new T.CatmullRomCurve3(points.map(p=>new T.Vector3(...p)),true)
     curve.arcLengthDivisions=512
     const length=curve.getLength()
+    // Reject whole circuits before the three arc-length lookups per
+    // bird. The margin includes the offsets and the span of a wing.
+    const bounds=new T.Sphere().setFromPoints(curve.points)
+    bounds.radius+=4+spread*1.42
+    const group={bounds,curve,length,spread,members:[]}
     for(let i=0;i<count;i++){
-      const key=lines.length*2.39996
-      lines.push({curve,length,key,speed:speed*(1+.018*sin(key)),spread,start:phase*length-i*2.36})
+      const key=total++*2.39996
+      group.members.push({key,speed:speed*(1+.018*sin(key)),start:phase*length-i*2.36,
+        across:.62*sin(key),above:.68*cos(key)})
     }
+    lines.push(group)
   }
+  let total=0
   function circle(x,y,z,a,b,rise,n,phase){
     flight(Array.from({length:12},(_,j)=>{
       const u=tau*j/12,r=1+.125*sin(3*u+.52)
@@ -72,7 +80,7 @@ function paths(){
     [5.3,25.2,3.23],[4.9,25,0]],3,8.2,.43,.81)
   flight([[10.3,5.74,24.76],[13.74,6.9,26.4],[15.05,7.74,30.38],[13.74,7.92,33.74],
     [10.48,7.7,35.27],[6.81,6.75,33.42],[5.76,5.47,30.1],[7.5,4.71,26.21]],4,7.36,.367,.33)
-  return lines
+  return {lines,total}
 }
 
 // Swifts hang upright from the bed joints of the transept piers.
@@ -98,7 +106,7 @@ function roosts(){
   return nests
 }
 
-function returnToStone(rig,nest,time,night){
+function returnToStone(rig,nest,time,night,dir,next){
   const {site,path,face,key,rest,span,offset}=nest
   const now=(time+offset)%(span+rest)
   const restPose=night||now>=span
@@ -113,8 +121,12 @@ function returnToStone(rig,nest,time,night){
   const ramp=.158,d=Math.min(u,1-u)
   const eased=(d<ramp?d*d/(2*ramp):d-ramp*.5)/(1-ramp)
   const t=u<.5?eased:1-eased
-  path.getPointAt(t,rig.position)
-  const dir=path.getTangentAt(t)
+  const along=path.getUtoTmapping(t)
+  path.getPoint(along,rig.position)
+  // Three's getTangentAt allocates the chord endpoints for each call.
+  path.getPoint(Math.max(0,along-.0001),dir)
+  path.getPoint(Math.min(1,along+.0001),next)
+  dir.subVectors(next,dir)
   const flight=smoothstep(d,0,.102),yaw=atan2(dir.x,dir.z)
   const heading=face+atan2(sin(yaw-face),cos(yaw-face))*flight
   const pitch=-PI/2+flight*(PI/2-atan2(dir.y,hypot(dir.x,dir.z)))
@@ -124,29 +136,37 @@ function returnToStone(rig,nest,time,night){
 }
 
 export function swifts(scene,uniforms){
-  const flock=paths(),nests=roosts(),rig=birdRig(scene,new Map([[swift,flock.length+nests.length]]))
+  const {lines,total}=paths(),nests=roosts(),rig=birdRig(scene,new Map([[swift,total+nests.length]]))
   const prev=new T.Vector3(),next=new T.Vector3(),dir=new T.Vector3()
+  const roost=new T.Sphere(new T.Vector3(10.5,5,30),10)
+  const margin=new T.Sphere(rig.position)
   const wrap=t=>t-Math.floor(t)
   let time=0
   return (dt,camera,pixels)=>{
     time+=dt
     rig.begin(time,camera,pixels)
     const night=uniforms.night.value
-    for(const nest of nests)returnToStone(rig,nest,time,night)
-    if(!night)for(const {curve,length,key,speed,spread,start} of flock){
-      const u=wrap((start+speed*time+.63*sin(1.34*time+key))/length)
-      const p=curve.getPointAt(u,rig.position)
-      curve.getPointAt(wrap(u-1.3/length),prev)
-      curve.getPointAt(wrap(u+1.3/length),next)
-      dir.subVectors(next,prev).normalize()
-      const side=spread*(.62*sin(key)+.38*cos(key+time*1.61))
-      const curveSide=((next.x+prev.x-2*p.x)*dir.z-(next.z+prev.z-2*p.z)*dir.x)/1.69
-      const bank=clamp(-Math.atan(curveSide*speed*speed/9.81),-1.18,1.18)
-      p.x+=dir.z*side
-      p.z-=dir.x*side
-      p.y+=spread*(.68*cos(key)+.32*sin(time*2+key))+.016*sin(tau*time*swift.beat+key)
-      const effort=smoothstep(sin(2.49*time+key)+dir.y*3,-.16,.73)
-      rig.draw(swift,key,atan2(dir.x,dir.z),-atan2(dir.y,hypot(dir.x,dir.z)),bank,.045+.76*effort)
+    if(rig.view.intersectsSphere(roost))
+      for(const nest of nests)returnToStone(rig,nest,time,night,dir,next)
+    if(!night)for(const {curve,length,bounds,spread,members} of lines){
+      if(!rig.view.intersectsSphere(bounds))continue
+      margin.radius=1.02+1.42*spread
+      for(const {key,speed,start,across,above} of members){
+        const u=wrap((start+speed*time+.63*sin(1.34*time+key))/length)
+        const p=curve.getPointAt(u,rig.position)
+        if(!rig.view.intersectsSphere(margin))continue
+        curve.getPointAt(wrap(u-1.3/length),prev)
+        curve.getPointAt(wrap(u+1.3/length),next)
+        dir.subVectors(next,prev).normalize()
+        const side=spread*(across+.38*cos(key+time*1.61))
+        const curveSide=((next.x+prev.x-2*p.x)*dir.z-(next.z+prev.z-2*p.z)*dir.x)/1.69
+        const bank=clamp(-Math.atan(curveSide*speed*speed/9.81),-1.18,1.18)
+        p.x+=dir.z*side
+        p.z-=dir.x*side
+        p.y+=spread*(above+.32*sin(time*2+key))+.016*sin(tau*time*swift.beat+key)
+        const effort=smoothstep(sin(2.49*time+key)+dir.y*3,-.16,.73)
+        rig.draw(swift,key,atan2(dir.x,dir.z),-atan2(dir.y,hypot(dir.x,dir.z)),bank,.045+.76*effort)
+      }
     }
     rig.finish()
   }

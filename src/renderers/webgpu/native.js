@@ -27,7 +27,7 @@ import temporal from './viewer.wgsl'
 import motion from './motion.wgsl'
 import {pixelOffsets} from '../sampling.js'
 import attachments from './attachments.wgsl'
-import {layout,groundLayout,positions,shadowLayout,packets} from './packets.js'
+import {layout,positions,shadowLayout,packets} from './packets.js'
 import {shadowFootprints} from './shadow.js'
 import {texture,mipTexture,mineralTexture} from './texture.js'
 import {prepareMinerals} from '../../lighting/grain.js'
@@ -45,11 +45,11 @@ export async function nativeCity(canvas,device,context,format){
   const hdr=device.features.has('rg11b10ufloat-renderable')?'rg11b10ufloat':'rgba16float'
   const module=device.createShaderModule({code:terrain.constants+`const surveyRotation=mat2x2f(${C},-${S},${S},${C});`+shader+snow+rain+water+fabricConstants(true)+masonry+incense+illumination+atmosphere+curtains+foliage+finishes+indirect+motion})
   const post=device.createShaderModule({code:temporal+attachments+film})
-  for(const program of [module,post]){
+  const validation=Promise.all([module,post].map(async program=>{
     const info=await program.getCompilationInfo()
     const errors=info.messages.filter(m=>m.type==='error')
     if(errors.length)throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'))
-  }
+  }))
   const blend={color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}}
   // Bound concurrent Metal compilation, including the variants requested
   // together below. Only the final pipeline handles need to stay resident.
@@ -58,9 +58,8 @@ export async function nativeCity(canvas,device,context,format){
   function pipeline(vertex,fragment,cullMode='none',transparent=false,code=module,shared='auto',target=hdr){
     const full=vertex==='screen',caster=!fragment||fragment==='leafDepth',tracking=fragment==='velocity'
     const clear=vertex==='clearShadow'
-    const buffers=clear?[]:vertex.startsWith('solidArchive')?[positions]:vertex.startsWith('solid')?[positions,layout[1]]:
-      vertex.startsWith('archive')?[layout[0]]:vertex.startsWith('affine')?shadowLayout:vertex==='building'||vertex==='stand'?[layout[0],{arrayStride:4,stepMode:'instance',
-      attributes:[{format:'uint32',offset:0,shaderLocation:5}]}]:full?[]:vertex==='groundTile'?groundLayout:layout
+    const buffers=clear||full?[]:vertex.startsWith('solid')?[positions,layout[1]]:
+      vertex.startsWith('affine')?shadowLayout:layout
     const i=nextCompiler++%compilers.length
     return compilers[i]=compilers[i].then(()=>device.createRenderPipelineAsync({
       label:fragment??vertex,layout:shared,vertex:{module:code,entryPoint:vertex,buffers},
@@ -97,10 +96,7 @@ export async function nativeCity(canvas,device,context,format){
   bindings.push({binding:32,visibility:fs,buffer:{type:'read-only-storage'}})
   bindings.push({binding:34,visibility:fs,buffer:{type:'read-only-storage'}})
   const materials=device.createBindGroupLayout({entries:bindings})
-  const pageLayout=device.createBindGroupLayout({entries:[
-    {binding:0,visibility:vs,buffer:{type:'read-only-storage'}},{binding:1,visibility:vs,buffer:{}}]})
   const surface=device.createPipelineLayout({bindGroupLayouts:[materials]})
-  const pages=device.createPipelineLayout({bindGroupLayouts:[materials,pageLayout]})
   const projection=device.createBindGroupLayout({entries:bindings.slice(0,2)})
   const modelLayout=device.createBindGroupLayout({entries:[{binding:1,visibility:vs,buffer:{}}]})
   const shadow=device.createPipelineLayout({bindGroupLayouts:[projection]})
@@ -109,45 +105,26 @@ export async function nativeCity(canvas,device,context,format){
   const actorLayout=device.createBindGroupLayout({entries:movingBindings})
   const actorSun=device.createPipelineLayout({bindGroupLayouts:[actorLayout]})
   const rawLayout=device.createPipelineLayout({bindGroupLayouts:[projection,modelLayout]})
-  const archiveLayout=device.createBindGroupLayout({entries:[2,3].map(binding=>({
-    binding,visibility:vs,buffer:{type:'read-only-storage'}}))})
-  const archiveSun=device.createPipelineLayout({bindGroupLayouts:[projection,archiveLayout]})
-  const archivePaint=device.createPipelineLayout({bindGroupLayouts:[materials,archiveLayout]})
   const reflection=device.createBindGroupLayout({entries:[
     {binding:4,visibility:fs,texture:{}},{binding:5,visibility:fs,texture:{sampleType:'depth'}}]})
   const riverLayout=device.createPipelineLayout({bindGroupLayouts:[riverMaterials,reflection]})
   const actorMotion=device.createPipelineLayout({bindGroupLayouts:[actorLayout,reflection]})
   const leafBindings=device.createBindGroupLayout({entries:[0,1,15,18,19].map(i=>bindings[i])})
   const leafSun=device.createPipelineLayout({bindGroupLayouts:[leafBindings]})
-  const leafArchive=device.createPipelineLayout({bindGroupLayouts:[leafBindings,archiveLayout]})
-  // Match packet indices (Three side, then blended at 3). Only the sky
-  // uses BackSide and has its own pass. Stand foliage uses alpha testing.
-  function colourDraws(vertex,shared){
-    return Promise.all([pipeline(vertex,'colour','back',false,module,shared),null,
-      pipeline(vertex,'colour','none',false,module,shared),
-      vertex!=='stand'&&pipeline(vertex,'colour','none',true,module,shared)])
-  }
-  const [clearShadow,moving,velocity,leaves,leafClose,leafWide,river,nearArchive,farArchive,
-    archiveDraws,draws,arrival,stands,building,ground,nearRaw,farRaw,close,wide,sky,accumulate,extract,scatter,develop,direct,meter]=await Promise.all([
+  // Load the texture arrays while Metal compiles the workshop passes.
+  const [clearShadow,moving,velocity,leaves,leafClose,leafWide,river,draws,nearRaw,farRaw,
+    close,wide,sky,accumulate,extract,scatter,develop,direct,meter,interiors,minerals]=await Promise.all([
     pipeline('clearShadow',null),
     pipeline('movingShadow',null,'none',false,module,actorSun),
     pipeline('trackActor','velocity','none',false,module,actorMotion,'rg16float'),
-    Promise.all([pipeline('forward','leaves','none',false,module,surface),
-      pipeline('archiveColour','leaves','none',false,module,archivePaint),
-      pipeline('stand','leaves','none',false,module,pages)]),
-    ...['Close','Wide'].map(distance=>Promise.all([
-      pipeline('leaf'+distance,'leafDepth','none',false,module,leafSun),
-      pipeline('archiveLeaf'+distance,'leafDepth','none',false,module,leafArchive)])),
+    pipeline('forward','leaves','none',false,module,surface),
+    ...['Close','Wide'].map(distance=>pipeline('leaf'+distance,'leafDepth','none',false,module,leafSun)),
     pipeline('forward','waterSurface','none',false,module,riverLayout),
-    ...['Close','Wide'].map(distance=>Promise.all(['archive','solidArchive'].map(prefix=>
-      pipeline(prefix+distance,null,'none',false,module,archiveSun)))),
-    // Keep the heavy colour variants together for even round-robin compilation.
-    colourDraws('archiveColour',archivePaint),colourDraws('forward',surface),
-    Promise.all([pipeline('forward','emerging','none',false,module,surface),
-      pipeline('archiveColour','emerging','none',false,module,archivePaint)]),
-    colourDraws('stand',pages),
-    pipeline('building','colour','back',false,module,pages),
-    profile.compact&&pipeline('groundTile','colour','back',false,module,surface),
+    // Match packet indices (Three side, then blended at 3). The only
+    // BackSide object is the sky, which has a dedicated pass.
+    Promise.all([pipeline('forward','colour','back',false,module,surface),null,
+      pipeline('forward','colour','none',false,module,surface),
+      pipeline('forward','colour','none',true,module,surface)]),
     pipeline('affineClose',null,'none',false,module,rawLayout),pipeline('affineWide',null,'none',false,module,rawLayout),
     ...['closeShadow','wideShadow'].map((vertex,i)=>Promise.all([vertex,i?'solidWide':'solidClose'].map(name=>
       pipeline(name,null,'none',false,module,shadow)))),
@@ -155,8 +132,8 @@ export async function nativeCity(canvas,device,context,format){
     pipeline('screen','resolveHDR','none',false,post,'auto','rgba16float'),
     pipeline('screen','extract','none',false,post),pipeline('screen','scatter','none',false,post),
     pipeline('screen','develop','none',false,post,'auto',format),pipeline('screen','direct','none',false,post,'auto',format),
-    device.createComputePipelineAsync({label:'Exposure',layout:'auto',compute:{module:post,entryPoint:'meter'}})])
-  draws.ground=ground
+    device.createComputePipelineAsync({label:'Exposure',layout:'auto',compute:{module:post,entryPoint:'meter'}}),
+    rooms(device),mineralTexture(device,prepareMinerals(false)),validation])
   function uniform(size){return device.createBuffer({size,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
   const params=new Float32Array(272),view=uniform(params.byteLength),effects=uniform(160),resolve=new Float32Array(40)
   const exposure={buffer:device.createBuffer({size:16,usage:GPUBufferUsage.STORAGE})}
@@ -180,7 +157,7 @@ export async function nativeCity(canvas,device,context,format){
     return labels
   }
   const maps=new WeakMap()
-  const batch=await packets(device,labelSheet,pageLayout,modelLayout,archiveLayout,paintGroup,maps)
+  const batch=packets(device,labelSheet,modelLayout,paintGroup,maps)
   const linear=device.createSampler({minFilter:'linear',magFilter:'linear',mipmapFilter:'linear'})
   function attachment(width,height,type=hdr){
     return device.createTexture({size:[width,height],format:type,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING})
@@ -225,7 +202,7 @@ export async function nativeCity(canvas,device,context,format){
   resources[19]={buffer:uniform(32)}
   resources[26]=glow.texture
   resources[27]=glow.sampler
-  const [interiors,minerals]=await Promise.all([rooms(device),mineralTexture(device,prepareMinerals(false)),transport(device,resources)])
+  transport(device,resources)
   resources[2]=minerals
   resources[30]=interiors
   // The precinct uses modelled paving throughout.
@@ -343,7 +320,7 @@ export async function nativeCity(canvas,device,context,format){
         inputs[15]=image.view
         inputs[18]=linear
         inputs[19]={buffer:entry.buffer}
-        entry.caster=group(leafClose[0],inputs)
+        entry.caster=group(leafClose,inputs)
       }
       return entry.caster
     }
@@ -477,8 +454,7 @@ export async function nativeCity(canvas,device,context,format){
     const region=extend?null:drawn.region
     if(region)drawn.repair(pass,clearShadow)
     batch.collect(scene,shadow.camera,drawn,false,region)
-    const fixed=pipe===close?nearArchive:farArchive
-    batch.submit(pass,pipe,caster,pipe===close?nearRaw:farRaw,fixed,pipe===close?leafClose:leafWide)
+    batch.submit(pass,pipe,caster,pipe===close?leafClose:leafWide,pipe===close?nearRaw:farRaw)
     batch.release()
     pass.end()
     device.queue.submit([encoder.finish()])
@@ -488,13 +464,6 @@ export async function nativeCity(canvas,device,context,format){
   return {
     hasSign:batch.hasSign,prepareSign:batch.prepareSign,prepareGround:batch.prepareGround,
     reset(){frame=0},
-    arrive(meshes){
-      // Only refine a live view. The initial scene and structural shells
-      // must be fully opaque from their first frame.
-      const start=performance.now()
-      for(const mesh of meshes)if(mesh.userData.relief&&mesh.userData.maxRange<800&&!mesh.material.transparent)
-        mesh.arrival=start
-    },
     hasDepth(shadow){return projections.has(shadow)},
     retireDepth(shadow,root){projections.get(shadow)?.drawn.retire(root)},
     repairVolume(shadow){return projections.get(shadow)?.drawn.region},
@@ -609,11 +578,10 @@ export async function nativeCity(canvas,device,context,format){
         actors.end()
       }
       if(params[83])glow.update(encoder,u.windTime.value)
-      batch.cull(encoder,params[70])
       const g=groups[frame%2]
       const output=context.getCurrentTexture().createView({format})
       const pass=encoder.beginRenderPass({colorAttachments:color(raw),depthStencilAttachment:depth(g.depth,0)})
-      batch.submit(pass,draws,material,building,archiveDraws,leaves,stands,arrival,river,g.reflection,waterGroup,()=>{
+      batch.submit(pass,draws,material,leaves,null,river,g.reflection,waterGroup,()=>{
         pass.setPipeline(sky);pass.setBindGroup(0,backdrop);pass.draw(3)
       })
       if(u.wetness.value)drops(pass,scene,camera,u)

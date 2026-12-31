@@ -8,7 +8,9 @@
     "workshop": "node tools/workshop.js"
   },
   "devDependencies": {
+    "@napi-rs/canvas": "1.2.1",
     "esbuild": "0.25.12",
+    "meshoptimizer": "1.1.1",
     "playwright": "1.66.1"
   }
 }

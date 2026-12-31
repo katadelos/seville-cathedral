@@ -19,6 +19,10 @@ for(const k of sides)for(let i=0;i<12;i++)
 
 export const worshippers=s=>congregation.get(s)??[]
 
+export function seatVisitors(s,seats){
+  congregation.set(s,[...worshippers(s),...seats])
+}
+
 function attendees(layout){
   const seats=[]
   function seat(row,u,kind='lady'){
@@ -75,7 +79,7 @@ function cheek(f){
 
 export function benches(s,parish=false){
   const ends=[],layout=parish?parishRows:rows
-  congregation.set(s,[...worshippers(s),...attendees(layout)])
+  seatVisitors(s,attendees(layout))
   for(const [a,b,yaw,w] of layout){
     const f=frame(s,a,b,yaw),span=w-.168
     for(const k of sides){

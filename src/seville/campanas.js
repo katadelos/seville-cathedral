@@ -76,8 +76,17 @@ function pose(b,t){
       hit+=direction*.52*impact
     }
   }
-  b.shell.copy(b.base).multiply(turn.makeRotationX(angle))
-  b.tongue.copy(b.shell).multiply(drop).multiply(turn.makeRotationX(MathUtils.clamp(hit,-.512,.512)))
+  hit=MathUtils.clamp(hit,-.512,.512)
+  b.shellMoved=b.angle!==angle
+  b.tongueMoved=b.shellMoved||b.hit!==hit
+  if(b.shellMoved){
+    b.angle=angle
+    b.shell.copy(b.base).multiply(turn.makeRotationX(angle))
+  }
+  if(b.tongueMoved){
+    b.hit=hit
+    b.tongue.copy(b.shell).multiply(drop).multiply(turn.makeRotationX(hit))
+  }
 }
 const turn=new Matrix4(),drop=new Matrix4().makeTranslation(0,-.51,0)
 
@@ -100,7 +109,7 @@ export function belfry(frame){
     repeatRelief({add(mesh){
       mesh.instanceMatrix.setUsage(DynamicDrawUsage)
       mesh.boundingSphere.radius+=2.5
-      parts.push({mesh,rows,part})
+      parts.push({mesh,rows,part,changed:part+'Moved'})
       frame.add(mesh)
     }},rows,draw)
   }
@@ -108,14 +117,19 @@ export function belfry(frame){
     group(bells,casting,'shell')
     group(bells.filter(b=>b.swing),counterweight,'shell')
     group(bells,clapper,'tongue')
-    let still=false
+    let previous
     return t=>{
-      if(still&&(t<0||t>=20))return
-      still=t<0||t>=20
+      if(t>=20)t=-1
+      if(t===previous)return
+      previous=t
       for(const bell of bells)pose(bell,t)
-      for(const {mesh,rows,part} of parts){
-        for(let i=0;i<rows.length;i++)mesh.setMatrixAt(i,rows[i][part])
-        mesh.instanceMatrix.needsUpdate=true
+      for(const {mesh,rows,part,changed} of parts){
+        let moved=false
+        for(let i=0;i<rows.length;i++)if(rows[i][changed]){
+          mesh.setMatrixAt(i,rows[i][part])
+          moved=true
+        }
+        if(moved)mesh.instanceMatrix.needsUpdate=true
       }
     }
   }

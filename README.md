@@ -4,7 +4,7 @@ A walk through Seville Cathedral, the Giralda, adjoining rooms and the surroundi
 
 ## Run
 
-Use a WebGPU browser with hardware acceleration, Node.js 24.2 or newer and npm. The renderer, workshop modules, Three.js core, terrain and runtime assets are part of this project.
+Use a hardware-accelerated browser with WebGPU or WebGL 2, Node.js 24.2 or newer and npm. The renderer, workshop modules, Three.js, terrain and runtime assets are part of this project.
 
 ```sh
 npm ci
@@ -12,6 +12,8 @@ npm run dev
 ```
 
 Open [the local viewer](http://127.0.0.1:1914/). For a trusted local network, use Python 3.14 or newer and OpenSSL with `make lan LAN_IP=192.168.1.22`, substituting the host's Wi-Fi address. This serves only `dist/` at the printed HTTPS address on port 8914. The local certificate is self-signed. On devices requiring an explicitly trusted certificate for WebGPU, use the local viewer on the host or configure an appropriate certificate for the LAN. Run `npm run build` and refresh to pick up changes on the LAN.
+
+The first build compiles the cathedral and gardens with the Oxford relief compiler and meshoptimizer. The viewer decodes geometry and textures in a worker. Desktop loads finer carvings after the first frame. The compact WebGL viewer opens in the patio and loads the nave in the background. Run `npm run build` after editing the compiled architecture or gardens. The workshop uses the live builders directly.
 
 ## Static build and GitHub Pages
 
@@ -22,7 +24,8 @@ Run `npm ci` and `npm run build` from the project directory. Serve the contents 
 ## Explore
 
 - Start in the Patio de los Naranjos. Click, tap or press a key to enable sound. M mutes the entire mix.
-- Walk with WASD, look with the arrow keys or drag, and hold Shift for speed. On touchscreens, slide on the left to move and drag on the right to look.
+- Walk with WASD, look with the arrow keys or drag, and hold Shift for speed. On touchscreens, steer with the thumbstick and drag the view to look. Tap the view to hide or restore the controls.
+- Desktop prefers WebGPU and switches to WebGL 2 if WebGPU cannot start. iPhones and iPads default to compact WebGL 2. Use **Renderer** in settings or append `?renderer=webgl` or `?renderer=webgpu` to choose an engine. Switching reloads the viewer.
 - Choose a destination below or use 1–9. Press 4 to return to the patio. Press 0 for the Giralda passage beside the Pilar chapel. Walk through the arch, turn right into the tower, turn left at the corners and take the final stairs.
 - At **Campanario**, choose **? → Ring bells** or press B to start a peal. The bells also swing while muted. **Passers-by** adjusts nearby walkers relative to the main **Footsteps** level.
 - Climb the west stair in the belfry to Las Azucenas and the clock chamber. Hold E or Q at the northwest ladder (**Escala del Reloj**) and the central shaft (**Eje del Giraldillo**) to climb and descend. Touch controls appear at the ladders and on the spiral stairs.

@@ -53,6 +53,7 @@ export function growTrees(s){
       tree.scale.set(scale/h,height/h,scale*aspect/h)
     }else{
       tree=new T.LOD()
+      tree.userData.species=species
       tree.autoUpdate=false
       tree.addLevel(close.clone(),0)
       tree.addLevel(levels[0].clone(),110,.08)

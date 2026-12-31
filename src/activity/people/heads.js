@@ -10,9 +10,17 @@ const tau=2*PI,clamp=x=>min(1,max(0,x)),bell=(x,w)=>exp(-x*x/(w*w))
 const mix=(a,b,t)=>a+(b-a)*t
 const white='#ffffff'
 const sides=[-1,1]
-const bytes=data=>Uint8Array.from(atob(data),c=>c.charCodeAt(0))
+function bytes(data){
+  const raw=atob(data),out=new Uint8Array(raw.length)
+  for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i)
+  return out
+}
 const cage=new Uint16Array(bytes(quads).buffer)
 const distant=new Uint16Array(bytes(reduced).buffer)
+const reducedIds=Uint16Array.from(new Set(distant))
+const local=new Uint16Array(Math.max(...reducedIds)+1)
+reducedIds.forEach((id,i)=>{local[id]=i})
+const reducedFaces=distant.map(i=>local[i])
 const faces=[]
 for(let i=0;i<cage.length;i+=4){
   const a=cage[i],b=cage[i+1],c=cage[i+2],d=cage[i+3]
@@ -55,26 +63,28 @@ function eyes({joint,surface},points,compact){
 // Set brows and whiskers directly on the triangles they grow from. The
 // root disappears into the skin, the tips turn back towards the temples.
 function facialHair({joint,surface},points,lady,cut,compact){
-  const rows=new Map()
+  const rows=[],browsOnly=lady||cut===3
   for(let i=0;i<faces.length;i+=3){
     const a=points[faces[i]],b=points[faces[i+1]],c=points[faces[i+2]]
     if(max(a[2],b[2],c[2])<0)continue
-    for(let j=Math.floor(min(a[1],b[1],c[1]));j<=max(a[1],b[1],c[1]);j++){
-      if(!rows.has(j))rows.set(j,[])
-      rows.get(j).push({a,b,c})
-    }
+    const first=Math.floor(min(a[1],b[1],c[1])),last=max(a[1],b[1],c[1])
+    if(browsOnly&&(last<1594||first>1620))continue
+    for(let j=first;j<=last;j++)(rows[j]??=[]).push(i)
   }
   function skin(x,y,angle=0){
+    const list=rows[Math.floor(y)]
+    if(!list)return 0
     const sn=sin(angle),cs=cos(angle)
-    const across=p=>cs*p[0]-sn*(p[2]+18)
-    const along=p=>sn*p[0]+cs*(p[2]+18)
     let z=0
-    for(const {a,b,c} of rows.get(Math.floor(y))??[]){
-      const ax=across(a),bx=across(b),cx=across(c)
+    for(let j=0;j<list.length;j++){
+      const i=list[j],a=points[faces[i]],b=points[faces[i+1]],c=points[faces[i+2]]
+      const ax=cs*a[0]-sn*(a[2]+18),bx=cs*b[0]-sn*(b[2]+18),cx=cs*c[0]-sn*(c[2]+18)
+      if(x<min(ax,bx,cx)||x>max(ax,bx,cx))continue
       const det=(bx-ax)*(c[1]-a[1])-(cx-ax)*(b[1]-a[1])
       const u=((x-ax)*(c[1]-a[1])-(y-a[1])*(cx-ax))/det
       const v=((y-a[1])*(bx-ax)-(x-ax)*(b[1]-a[1]))/det
-      if(u>=0&&v>=0&&u+v<=1)z=max(z,along(a)*(1-u-v)+along(b)*u+along(c)*v)
+      if(u>=0&&v>=0&&u+v<=1)z=max(z,(sn*a[0]+cs*(a[2]+18))*(1-u-v)+
+        (sn*b[0]+cs*(b[2]+18))*u+(sn*c[0]+cs*(c[2]+18))*v)
     }
     return max(0,z-18)
   }
@@ -228,17 +238,17 @@ function groom({joint,surface},lady,cut,compact){
   },true)
 }
 
-function fitted(x,y,z){return [.001052*x,1.579+.001044*(y-1595),.001037*z+.034]}
-
+// Portraits in the glass, paintings and castings read the same geometry
+// as the living sitters. Release this stock after the crowd has packed it.
+const stock=[]
+export function releaseHeads(){stock.length=0}
 export function head(index,compact=false){
+  if(!compact&&stock[index])return stock[index]
   const lady=index>=headTypes,cut=index%headTypes
   const data=bytes(sitters[index]),view=new DataView(data.buffer)
-  const points=[],colours=[],expression=[]
+  const points=[]
   for(let i=0;i<data.length;i+=11){
-    const read=j=>view.getInt16(i+j,true)/20
-    points.push([read(0),1594+read(2),read(4)])
-    colours.push(...new T.Color().setRGB(data[i+6]/255,data[i+7]/255,data[i+8]/255,T.SRGBColorSpace))
-    expression.push(view.getInt8(i+9),view.getInt8(i+10))
+    points.push([view.getInt16(i,true)/20,1594+view.getInt16(i+2,true)/20,view.getInt16(i+4,true)/20])
   }
   const b=sculpt(compact?1:0)
   eyes(b,points,compact)
@@ -246,19 +256,28 @@ export function head(index,compact=false){
   groom(b,lady,cut,compact)
   if(cut!==3)spectacles(b,lady,compact)
   const parts=b.finish((_,p)=>{
-    for(let i=0;i<p.count;i++)p.setXYZ(i,...fitted(p.getX(i),p.getY(i),p.getZ(i)))
+    for(let i=0;i<p.count;i++)p.setXYZ(i,.001052*p.getX(i),1.579+.001044*(p.getY(i)-1595),.001037*p.getZ(i)+.034)
   })
   // At 82–205 pixels keep the same landmarks on a reduced skin. Leave
   // the original point numbering intact until all the hair has been set.
-  const g=new T.BufferGeometry(),ids=compact?[...new Set(distant)]:[...points.keys()]
-  if(compact){
-    const local=new Uint16Array(points.length)
-    ids.forEach((id,i)=>{local[id]=i})
-    g.setIndex(new T.BufferAttribute(distant.map(id=>local[id]),1))
-  }else g.setIndex(faces)
-  g.setAttribute('position',new T.Float32BufferAttribute(ids.flatMap(i=>fitted(...points[i])),3))
-  g.setAttribute('color',new T.Float32BufferAttribute(compact?ids.flatMap(i=>colours.slice(3*i,3*i+3)):colours,3))
+  const g=new T.BufferGeometry(),n=compact?reducedIds.length:points.length
+  const pos=new Float32Array(3*n),colours=new Float32Array(3*n),expression=new Int8Array(2*n)
+  const tint=new T.Color()
+  for(let j=0;j<n;j++){
+    const id=compact?reducedIds[j]:j,i=id*11,p=points[id]
+    pos[j*3]=.001052*p[0]
+    pos[j*3+1]=1.579+.001044*(p[1]-1595)
+    pos[j*3+2]=.001037*p[2]+.034
+    tint.setRGB(data[i+6]/255,data[i+7]/255,data[i+8]/255,T.SRGBColorSpace).toArray(colours,3*j)
+    expression[2*j]=view.getInt8(i+9)
+    expression[2*j+1]=view.getInt8(i+10)
+  }
+  if(compact)g.setIndex(new T.BufferAttribute(reducedFaces,1))
+  else g.setIndex(faces)
+  g.setAttribute('position',new T.BufferAttribute(pos,3))
+  g.setAttribute('color',new T.BufferAttribute(colours,3))
   g.computeVertexNormals()
-  parts.push({joint:3,dye:'skin',geometry:g,expression:compact?ids.flatMap(i=>expression.slice(2*i,2*i+2)):expression})
+  parts.push({joint:3,dye:'skin',geometry:g,expression})
+  if(!compact)stock[index]=parts
   return parts
 }

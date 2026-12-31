@@ -212,6 +212,29 @@ function clusteredPier(f,r,groups){
   }
 }
 
+// Across the nave each fillet and hollow still contributes to the
+// silhouette, but the 5 mm mortar beds are narrower than one pixel.
+// Sweep the same clustered section between the principal courses.
+function distantPier(f,r,groups){
+  const ring=(path,y,k)=>path.map(([x,z])=>[x*k,y,z*k])
+  const apron=bundle(groups,r,true).flatMap(p=>p.slice(1))
+  loft(f,stone[2],[[.115,1.068],[.58,1.068],[.72,1.006],[1.28,.936],[shaftStart,.95]]
+    .map(([y,k])=>ring(apron,y,k)))
+  function lift(upper,lo,hi){
+    const parts=bundle(groups,r,false,upper)
+    for(let i=0;i<parts.length;i++){
+      const path=parts[i]
+      loft(f,i%3===1?stone[2]:stone[i%stone.length],
+        [ring(path,lo,1),ring(path,hi-.22,1)],{closed:false})
+    }
+    const band=bundle(groups,r,true,upper).flatMap(p=>p.slice(1))
+    loft(f,stone[1],[[hi-.43,.86],[hi-.19,1],[hi-.02,1],[hi,.925]]
+      .map(([y,k])=>ring(band,y,k)),{caps:true})
+  }
+  lift(false,1.22,17.25)
+  if(r>1.6)lift(true,17.22,27.25)
+}
+
 // A real roll that receives a rib gets a crown of curled foliage.
 // On the taller side the first band continues bare past the column.
 function leaves(f,oak){
@@ -244,7 +267,7 @@ export function pierRow(s,r,places){
     }
     return {x,z,yaw:side}
   })
-  repeatRelief(s,poses,f=>clusteredPier(f,r,groups))
+  repeatRelief(s,poses,f=>clusteredPier(f,r,groups),f=>distantPier(f,r,groups))
   sprays.forEach((list,key)=>repeatRelief(s,list,f=>leaves(f,key)))
 }
 

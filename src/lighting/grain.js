@@ -91,12 +91,13 @@ export function grainPixels(){
 
 async function sourceScans(){
   const base=import.meta.webgpu?document.baseURI:new URL('../../',import.meta.url)
-  const response=await fetch(new URL('assets/materials/scans.bin',base))
+  const file=import.meta.webgpu&&import.meta.packed?'scans-compact.bin':'scans.bin'
+  const response=await fetch(new URL('assets/materials/'+file,base))
   if(!response.ok)throw Error('Cannot load surface scans: '+response.status)
   return new Uint8Array(await response.arrayBuffer())
 }
 
-// A sheet is four 1024-square grey panels (value, height, dH/du, dH/dv)
+// A sheet is four square grey panels (value, height, dH/du, dH/dv)
 // over four half-width ones (RGB residuals, roughness). Decode at the
 // selected device scale. Data stays linear through upload and mips.
 async function readScans(rooms,texture=new T.DataArrayTexture()){

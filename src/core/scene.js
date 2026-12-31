@@ -44,7 +44,7 @@ const globe=()=>new T.SphereGeometry(1,36,18)
 // shop fittings in small, independently culled batches.
 const streetCells=import.meta.worldCompiler||profile.compact
 function batchSize(key,band,rigid){
-  if(key==='ball'||key==='globe')return streetCells?64:18
+  if(key==='ball'||key==='globe')return 18
   if(key==='box1,1'){
     // Large rigid boxes survive to the horizon. Give the dense permanent
     // shell its own street-sized cells without splitting sparse fabrics.

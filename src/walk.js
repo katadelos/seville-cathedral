@@ -62,7 +62,11 @@ const keyMap={KeyW:'up',KeyS:'down',KeyA:'left',KeyD:'right',ShiftLeft:'fast',Sh
 
 export function walk(canvas,camera,clear,reset,storeys){
   const keys=new Set(),get=id=>document.getElementById(id),place=get('place')
-  let heading=0,pitch=0,stick=null,drag=null,ax=0,az=0,eye=1.68
+  const fly=get('fly'),mode=get('mode'),altitude=get('altitude'),needle=get('needle')
+  const help=get('guide'),pad=get('stick'),knob=pad.querySelector('span'),hint=get('hint')
+  let heading=0,pitch=0,eye=1.68
+  let stick,drag,liftButton,ax=0,az=0,boost=0
+  let stair,checkFloor=true,framed=false
   const pos=camera.position
   let feet=0,distance=0,pause=0
   function ground(x,z){
@@ -85,6 +89,9 @@ export function walk(canvas,camera,clear,reset,storeys){
   }
   const free=(x,z,y)=>floor(x,z,y)!==null
   function setEye(x,z,bearing,tilt,height=1.68,level=ground(x,z),fov=66){
+    release()
+    framed=false
+    checkFloor=true
     camera.fov=fov
     camera.updateProjectionMatrix()
     heading=bearing*rad
@@ -96,94 +103,187 @@ export function walk(canvas,camera,clear,reset,storeys){
     pos.set(x,feet+eye,z)
     reset()
   }
-  const fly=get('fly'),altitude=get('altitude')
   let origin=null
   function flight(start){
     // Keep the exact storey as well as the plan position on the Giralda ramps.
     if(start)origin=[pos.x,pos.z,heading/rad,pitch/rad,eye,feet,camera.fov]
     else origin=null
     distance=0
-    keys.clear()
-    altitude.hidden=!start
+    release()
+    checkFloor=true
+    framed=false
     fly.setAttribute('aria-pressed',String(start))
+    mode.setAttribute('aria-pressed',String(start))
     fly.textContent=start?'Walk':'Fly'
+    mode.querySelector('span').textContent=fly.textContent
   }
   function toggleFlight(){
     if(origin)setEye(...origin)
     flight(!origin)
-    get('guide').hidden=true
+    help.hidden=true
+    hint.hidden=true
     fly.blur()
   }
-  fly.onclick=toggleFlight
-  for(const id of ['rise','sink']){
-    const button=get(id)
-    button.onpointerdown=e=>{
-      button.setPointerCapture(e.pointerId)
-      keys.add(id)
-    }
-    button.onlostpointercapture=()=>keys.delete(id)
-  }
+  fly.onclick=mode.onclick=toggleFlight
   const patio=stops.findIndex(([name])=>name==='Patio de los Naranjos')
+  function framePatio(){
+    // Keep the Giralda in view when a phone turns before the first gesture.
+    const portrait=Math.min(1,Math.max(0,(1-camera.aspect)*2))
+    heading=(stops[patio][3]-portrait*15)*rad
+    pitch=(stops[patio][4]+portrait*3)*rad
+  }
   function choose(i){
     if(origin)flight(false)
     place.selectedIndex=i
+    if(i!==patio)hint.hidden=true
+    get('placeName').textContent=stops[i][0]
     setEye(...stops[i].slice(1))
-    // Keep the tower clear of the left edge and title on portrait displays.
-    if(i===patio&&camera.aspect<1){
-      const portrait=Math.min(1,(1-camera.aspect)*2)
-      heading-=portrait*15*rad
-      pitch+=portrait*3*rad
-    }
+    framed=i===patio
+    if(framed)framePatio()
   }
-  for(const [name] of stops)place.add(new Option(name))
+  const sections={0:'Highlights',9:'La Giralda',17:'Choir',20:'Stairs and roofs',
+    30:'Street and courtyard',32:'Chapels and monuments',41:'Adjoining rooms and patios'}
+  let group
+  for(const [i,[name]] of stops.entries()){
+    if(sections[i]){
+      group=document.createElement('optgroup')
+      group.label=sections[i]
+      place.append(group)
+    }
+    group.append(new Option(name))
+  }
   choose(patio)
   place.onchange=()=>{choose(place.selectedIndex);place.blur()}
   function cycle(delta){choose((place.selectedIndex+delta+stops.length)%stops.length)}
   get('prev').onclick=()=>cycle(-1)
   get('next').onclick=()=>cycle(1)
-  const help=get('guide')
-  function toggle(){help.hidden=!help.hidden}
-  get('help').onclick=toggle
-  get('close').onclick=toggle
+  function toggle(){
+    release()
+    document.body.classList.remove('quiet')
+    help.hidden=!help.hidden
+    if(help.hidden)get('help').focus({preventScroll:true})
+    else get('close').focus({preventScroll:true})
+  }
+  function quiet(){
+    release()
+    help.hidden=true
+    hint.hidden=true
+    document.body.classList.toggle('quiet')
+  }
+  get('help').onclick=get('close').onclick=get('shade').onclick=toggle
+  for(const section of help.querySelectorAll('details')){
+    section.ontoggle=()=>{if(section.open)section.scrollIntoView({block:'start'})}
+  }
   addEventListener('keydown',e=>{
     if(e.metaKey||e.ctrlKey||e.altKey)return
-    if(e.code==='Escape')help.hidden=true
+    if(e.code==='Escape'&&!help.hidden)toggle()
     if(!e.repeat&&e.code==='KeyF')toggleFlight()
     if(e.target.matches('select,input')&&e.code.startsWith('Arrow'))return
     if(!e.repeat&&e.key==='?')toggle()
     if(e.key>='1'&&e.key<='9'&&e.key.length===1)choose(+e.key-1)
     if(e.key==='0')choose(9)
-    if(!e.repeat&&e.code==='KeyH')document.body.classList.toggle('quiet')
+    if(!e.repeat&&e.code==='KeyH')quiet()
     if(!keyMap[e.code])return
     e.preventDefault()
     keys.add(keyMap[e.code])
   })
   addEventListener('keyup',e=>keys.delete(keyMap[e.code]))
-  addEventListener('blur',()=>{keys.clear();stick=drag=null;ax=az=0})
-  canvas.onpointerdown=e=>{
-    if(e.button!==0)return
-    canvas.setPointerCapture(e.pointerId)
-    const pointer={id:e.pointerId,x:e.clientX,y:e.clientY}
-    if(e.pointerType!=='mouse'&&e.clientX<innerWidth*.42)stick=pointer
-    else drag=pointer
+  // Oxford's thumbstick keeps a separate capture for each hand. Read
+  // the pad bounds once per press, even on high-rate touch displays.
+  function rest(){
+    stick=null
+    ax=az=boost=0
+    knob.style.transform=''
+    pad.classList.remove('active')
   }
-  canvas.onpointermove=e=>{
-    if(e.pointerId===drag?.id){
-      const speed=1.8/canvas.clientHeight
-      heading-=(e.clientX-drag.x)*speed
-      pitch+=(e.clientY-drag.y)*speed
-      drag.x=e.clientX;drag.y=e.clientY
-    }else if(e.pointerId===stick?.id){
-      const x=e.clientX-stick.x,z=stick.y-e.clientY,k=Math.max(57,Math.hypot(x,z))
-      ax=x/k;az=z/k
+  function release(){
+    keys.clear()
+    if(stick)rest()
+    liftButton=drag=null
+    pause=0
+  }
+  function steer(e){
+    if(e.pointerId!==stick?.id)return
+    const dx=e.clientX-stick.x,dy=e.clientY-stick.y
+    const length=Math.hypot(dx,dy),r=length/stick.radius
+    const factor=1/Math.max(1,r)
+    knob.style.transform='translate('+dx*factor+'px,'+dy*factor+'px)'
+    const power=Math.max(0,Math.min(1,(r-.14)/.86))/(length||1)
+    ax=dx*power
+    az=-dy*power
+    boost=Math.min(1,Math.max(0,r-1.58))
+  }
+  pad.onpointerdown=e=>{
+    if(e.button!==0||stick)return
+    hint.hidden=true
+    const b=pad.getBoundingClientRect()
+    pad.setPointerCapture(e.pointerId)
+    stick={id:e.pointerId,x:b.left+b.width/2,y:b.top+b.height/2,radius:b.width*.32}
+    pad.classList.add('active')
+    if(drag)drag.tap=false
+    steer(e)
+  }
+  pad.onpointermove=steer
+  for(const id of ['rise','sink']){
+    const button=get(id)
+    button.onpointerdown=e=>{
+      if(e.button!==0||liftButton)return
+      button.setPointerCapture(e.pointerId)
+      liftButton={id:e.pointerId,direction:id==='rise'?1:-1}
+      if(drag)drag.tap=false
     }
   }
-  canvas.onlostpointercapture=e=>{
-    if(e.pointerId===drag?.id)drag=null
-    if(e.pointerId===stick?.id){stick=null;ax=az=0}
+  const compact=matchMedia('(pointer:coarse), (max-width:560px)')
+  let touch=false,handheld
+  function layout(){
+    handheld=touch||compact.matches
+    document.body.classList.toggle('handheld',handheld)
+    if(!handheld)needle.style.transform='rotate('+(-heading)+'rad)'
   }
+  layout()
+  compact.addEventListener('change',layout)
+  addEventListener('pointerdown',e=>{
+    if(!touch&&e.pointerType==='touch'){touch=true;layout()}
+  },true)
+  addEventListener('resize',()=>{
+    release()
+    if(framed)framePatio()
+  })
+  addEventListener('blur',release)
+  addEventListener('pagehide',release)
+  document.addEventListener('visibilitychange',release)
+  canvas.onpointerdown=e=>{
+    if(e.button!==0||drag)return
+    canvas.setPointerCapture(e.pointerId)
+    const finger=e.pointerType!=='mouse'
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,time:e.timeStamp,
+      tap:finger&&e.isPrimary&&!stick&&!liftButton,
+      speed:finger?1.92/Math.min(canvas.clientHeight,canvas.clientWidth*1.25):1.8/canvas.clientHeight}
+  }
+  canvas.onpointermove=e=>{
+    if(e.pointerId!==drag?.id)return
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y
+    if(drag.tap&&dx*dx+dy*dy<25)return
+    drag.tap=false
+    if(!hint.hidden)hint.hidden=true
+    framed=false
+    heading-=dx*drag.speed
+    pitch+=dy*drag.speed
+    drag.x=e.clientX
+    drag.y=e.clientY
+  }
+  // A system gesture may interrupt a press before capture takes effect.
+  function end(e){
+    if(e.pointerId===stick?.id)rest()
+    if(e.pointerId===liftButton?.id)liftButton=null
+    if(e.pointerId!==drag?.id)return
+    if(drag.tap&&e.type==='pointerup'&&e.timeStamp-drag.time<350)quiet()
+    drag=null
+  }
+  for(const name of ['pointerup','pointercancel','lostpointercapture'])addEventListener(name,end,true)
   function move(right,forward,vertical=0){
     const startX=pos.x,startZ=pos.z
+    framed=false
     if(origin){
       const along=forward*Math.cos(pitch)
       const bound=(value,min,max)=>Math.min(max,Math.max(min,value))
@@ -192,6 +292,7 @@ export function walk(canvas,camera,clear,reset,storeys){
       pos.y=bound(pos.y+vertical+forward*Math.sin(pitch),heightAt(pos.x,pos.z)+.18,155)
       return
     }
+    checkFloor=true
     const rung=ladderHeight(pos.x,pos.z,feet,vertical)
     if(rung!==undefined){
       feet=rung
@@ -234,25 +335,45 @@ export function walk(canvas,camera,clear,reset,storeys){
     pos.x=x
     pos.z=z
     heading+=k*rotation
+    checkFloor=true
   }
+  let lastHeading,lastPitch
   function update(dt){
-    heading+=dt*1.55*axis('yawR','yawL')
-    pitch=Math.min(1.54,Math.max(-1.54,pitch+dt*1.17*axis('pitchU','pitchD')))
-    const x=ax+axis('right','left'),z=az+axis('up','down')
-    const speed=origin?(keys.has('fast')?26:6.5):(keys.has('fast')?7.2:2.65)
-    const lift=axis('rise','sink')
-    const stair=!origin&&spiralGuide(pos.x,pos.z,feet)
-    altitude.hidden=!origin&&!stair&&feet<clockFloor
+    if(checkFloor){
+      stair=!origin&&spiralGuide(pos.x,pos.z,feet)
+      const hide=!origin&&!stair&&feet<clockFloor
+      if(altitude.hidden!==hide)altitude.hidden=hide
+      checkFloor=false
+    }
+    if(keys.size){
+      framed=false
+      heading+=dt*1.55*axis('yawR','yawL')
+      pitch+=dt*1.17*axis('pitchU','pitchD')
+    }
+    pitch=Math.min(1.54,Math.max(-1.54,pitch))
+    const lift=liftButton?.direction??axis('rise','sink')
     if(!lift||!stair)pause=0
-    const stride=speed*dt/Math.max(1,Math.hypot(x,z,lift))
     if(lift&&stair)climb(stair,lift,dt)
-    else move(stride*x,stride*z,origin?stride*lift:Math.min(.096,dt*1.73)*lift)
-    if(!origin)pos.y+=(eye+feet-pos.y)*(1-Math.exp(-dt*16))
-    camera.rotation.set(pitch,-heading,0,'YXZ')
+    else if(ax||az||lift||keys.size){
+      const x=ax+axis('right','left'),z=az+axis('up','down')
+      const fast=keys.has('fast')?1:boost
+      const speed=origin?6.5+19.5*fast:2.65+4.55*fast
+      const stride=speed*dt/Math.max(1,Math.hypot(x,z,lift))
+      if(x||z||lift)move(stride*x,stride*z,origin?stride*lift:Math.min(.096,dt*1.73)*lift)
+    }
+    if(!origin&&pos.y!==eye+feet){
+      const gap=eye+feet-pos.y
+      pos.y=Math.abs(gap)<1e-6?eye+feet:pos.y+gap*(1-Math.exp(-dt*16))
+    }
+    if(heading!==lastHeading||pitch!==lastPitch){
+      camera.rotation.set(pitch,-heading,0,'YXZ')
+      if(!handheld&&heading!==lastHeading)needle.style.transform='rotate('+(-heading)+'rad)'
+      lastHeading=heading
+      lastPitch=pitch
+    }
     camera.updateMatrixWorld()
     const travel=distance
     distance=0
-    get('needle').style.transform='rotate('+(-heading)+'rad)'
     return travel
   }
   return {update,setEye,move,stops,free,floor,position:pos}
