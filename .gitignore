@@ -1,0 +1,19 @@
+# Local dependencies and generated viewer
+/node_modules/
+/dist/
+/.cache/
+/playwright-report/
+/test-results/
+__pycache__/
+*.py[cod]
+
+# Local overrides, LAN credentials and logs
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+*.p12
+*.log
+.DS_Store

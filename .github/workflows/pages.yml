@@ -1,0 +1,55 @@
+name: Build Seville for Pages
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Deploy this build to GitHub Pages
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require SSH checkout
+        env:
+          CHECKOUT_KEY: ${{ secrets.PAGES_CHECKOUT_KEY }}
+        run: |
+          if [ -z "$CHECKOUT_KEY" ]; then
+            echo "::error::Set PAGES_CHECKOUT_KEY to the read-only deploy key for this repository."
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+        with:
+          ssh-key: ${{ secrets.PAGES_CHECKOUT_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_name == github.event.repository.default_branch
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency: github-pages
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

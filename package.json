@@ -1,0 +1,14 @@
+{
+  "name": "sevilla-1914",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/build.js --serve",
+    "build": "node tools/build.js",
+    "workshop": "node tools/workshop.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright": "1.66.1"
+  }
+}
