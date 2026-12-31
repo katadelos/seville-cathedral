@@ -19,7 +19,9 @@ The first build compiles the cathedral and gardens with the Oxford relief compil
 
 Run `npm ci` and `npm run build` from the project directory. Serve the contents of `dist/` over HTTPS. Asset URLs are relative to the viewer, so a project path such as `/seville-cathedral/` works without rewriting the bundle.
 
-[Build Seville for Pages](.github/workflows/pages.yml) builds a Pages artifact on pushes to main or master and on manual runs. Use a read-only SSH deploy key with its private half in the Actions secret `PAGES_CHECKOUT_KEY`. Publishing requires Pages to use GitHub Actions as its source and an explicit **Deploy this build to GitHub Pages** selection on a manual run from the default branch.
+[Build Seville for Pages](.github/workflows/pages.yml) builds on pushes to `master` or `main` and publishes successful builds from the default branch automatically. For a manual deployment, run the workflow on the default branch and select **Deploy this build to GitHub Pages**. Leave it unchecked for a build only.
+
+Set the Pages source to GitHub Actions and store the private half of a read-only SSH deploy key in the Actions secret `PAGES_CHECKOUT_KEY`.
 
 ## Explore
 
